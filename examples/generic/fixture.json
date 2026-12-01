@@ -1,0 +1,2 @@
+{"id": "review-bot-demo", "version": "1", "target": {"repo": "example/app", "sha": "0000000"},
+ "valid": ["valid"], "dismissed": ["false_positive", "by_design"]}

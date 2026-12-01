@@ -1,0 +1,7 @@
+comment_id,decision,notes
+C-1,valid,fixed in the next release
+C-2,valid,
+C-3,by_design,timeouts are tuned per call on purpose
+C-4,false_positive,the parameter is an enum name checked against a list first
+C-5,false_positive,the import is used by a generated file
+C-6,by_design,the scheduler restarts failed jobs

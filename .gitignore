@@ -1,0 +1,15 @@
+__pycache__/
+*.egg-info/
+.pytest_cache/
+
+# Audit results, decisions and answer keys are private: never in this repo.
+# Keep them outside the checkout (for example ~/touchstone-private).
+private/
+private-*/
+runs/
+fixtures/
+reports/
+load.json
+*.dispositions.csv
+*-dispositions.csv
+.venv/

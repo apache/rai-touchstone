@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "touchstone"
+version = "0.2.0"
+description = "Score agent pipeline runs against human labels: accuracy, run-to-run noise, and paired regression gates"
+requires-python = ">=3.10"
+license = {text = "Apache-2.0"}
+authors = [{name = "Andrew Musselman", email = "akm@apache.org"}]
+dependencies = []
+
+[project.scripts]
+touchstone = "touchstone.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["touchstone*"]

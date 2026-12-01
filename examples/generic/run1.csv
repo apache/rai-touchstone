@@ -1,0 +1,7 @@
+comment_id,summary,level,path,rule,body
+C-1,Possible null dereference of user,high,src/app/Session.java,null-check,Session.current() can return null and getUser() is called on it without a check.
+C-2,Unclosed file handle,medium,src/app/Export.java,resource-leak,Export.write() opens a FileWriter and never closes it on the error path.
+C-3,Magic number in timeout,low,src/app/Http.java,style,Http.fetch() uses 30000 directly; name the constant.
+C-4,SQL built by string concatenation,high,src/app/Search.java,injection,Search.find() concatenates the query parameter into the SQL string.
+C-5,Unused import,info,src/app/Util.java,style,java.util.Map is imported but never used.
+C-6,Catching Exception hides errors,medium,src/app/Jobs.java,error-handling,Jobs.run() catches Exception and only logs it.

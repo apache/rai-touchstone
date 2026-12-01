@@ -1,0 +1,6 @@
+comment_id,summary,level,path,rule,body
+D-1,user may be null in Session,high,src/app/Session.java,null-check,getUser() is called on the result of Session.current() which may be null.
+D-2,Query string concatenated,high,src/app/Search.java,injection,In Search.find() the parameter is appended into the SQL text; use a prepared statement.
+D-3,Broad catch in job runner,medium,src/app/Jobs.java,error-handling,Jobs.run() swallows every Exception after logging.
+D-4,Hard-coded timeout value,low,src/app/Http.java,style,The 30000 ms timeout in Http.fetch() should be a named constant.
+D-5,Password logged at debug level,high,src/app/Login.java,secrets,Login.check() logs the submitted password when debug logging is on.

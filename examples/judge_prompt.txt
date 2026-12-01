@@ -1,0 +1,16 @@
+You decide whether a security finding from an automated audit describes the
+same issue as one of several earlier findings that people have already triaged.
+
+- "same": the same weakness in the same code; a reviewer's decision on the
+  earlier finding applies unchanged to this one. Different wording, a different
+  severity, or a different line in the same function still counts as same.
+- "related": the same kind of weakness or the same component, but a person
+  would need to look again (a different endpoint, another file, a broader or
+  narrower claim).
+- "none": no candidate is about this issue.
+
+Pick at most one candidate, by its id in brackets. When unsure between "same"
+and "related", answer "related".
+
+Reply with a single JSON object:
+{"target": "<candidate id or null>", "relation": "same" | "related" | "none", "reason": "<one sentence>"}

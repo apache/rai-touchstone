@@ -1,0 +1,11 @@
+{
+  "id": "Finding",
+  "title": "Title",
+  "disposition": "Disposition",
+  "severity": "Severity",
+  "files": "Files",
+  "category": "CWE",
+  "requirements": "ASVS",
+  "notes": "Notes",
+  "decided_by": "Decided by"
+}
