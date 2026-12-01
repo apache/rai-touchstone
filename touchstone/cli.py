@@ -248,7 +248,7 @@ def build_parser() -> argparse.ArgumentParser:
     mf.add_argument("--out", type=Path, required=True, help="matcher.json")
     mf.add_argument("--eval", type=Path, help="write the cross-validation report here (aggregates only)")
 
-    gv = sub.add_parser("governor", help="inputs for the touchstone_score agent in Governor")
+    gv = sub.add_parser("governor", help="inputs for the asvs_touchstone_score agent in Governor")
     gv_sub = gv.add_subparsers(dest="governor_command", required=True)
     gb = gv_sub.add_parser("bundle", help="labels, matcher and index as one load_labels input for the agent")
     gb.add_argument("--fixture", type=Path, required=True)

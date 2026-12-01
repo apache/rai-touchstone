@@ -125,24 +125,42 @@ class SourceIndex:
         self.keys: dict[str, set[str]] = defaultdict(set)
         self.basenames: dict[str, set[str]] = defaultdict(set)
 
+    SOURCE_SUFFIXES = {".java", ".properties", ".py", ".js", ".ts", ".tsx", ".jsx", ".go", ".kt"}
+
     @classmethod
     def build(cls, root: str | Path) -> "SourceIndex":
+        """From a checkout on disk."""
         root = Path(root)
+
+        def files():
+            for path in root.rglob("*"):
+                if not path.is_file() or ".git" in path.parts:
+                    continue
+                rel = path.relative_to(root).as_posix()
+                if path.suffix.lower() not in cls.SOURCE_SUFFIXES:
+                    yield rel, None
+                    continue
+                try:
+                    yield rel, path.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    yield rel, None
+        return cls.from_files(files())
+
+    @classmethod
+    def from_files(cls, files) -> "SourceIndex":
+        """From (path, text) pairs or a {path: text} dict, such as the source
+        Governor downloaded for a scan (data store namespace files:{repo}).
+        text may be None for files only named, not read."""
         index = cls()
         method_re = re.compile(r"^\s*(?:(?:public|protected|private|static|final|synchronized|abstract|default)\s+)+[\w<>\[\],.? ]+?\s+(\w+)\s*\(", re.M)
         class_re = re.compile(r"\b(?:class|interface|enum)\s+([A-Z]\w*)")
-        for path in root.rglob("*"):
-            if not path.is_file() or ".git" in path.parts:
-                continue
-            rel = path.relative_to(root).as_posix()
+        for rel, text in (files.items() if isinstance(files, dict) else files):
+            rel = str(rel).lstrip("/")
+            path = Path(rel)
             index.basenames[path.name.lower()].add(rel)
             index.basenames[path.stem.lower()].add(rel)
             suffix = path.suffix.lower()
-            if suffix not in {".java", ".properties", ".py", ".js", ".ts", ".tsx", ".jsx", ".go", ".kt"}:
-                continue
-            try:
-                text = path.read_text(encoding="utf-8", errors="replace")
-            except OSError:
+            if suffix not in cls.SOURCE_SUFFIXES or not isinstance(text, str):
                 continue
             if suffix == ".java":
                 for name in class_re.findall(text):

@@ -19,7 +19,7 @@ from touchstone.metrics import run_metrics
 from test_fingerprint import _synthetic
 
 ROOT = Path(__file__).resolve().parent.parent
-AGENT = ROOT / "governor" / "touchstone_score.py"
+AGENT = ROOT / "governor" / "asvs_touchstone_score.py"
 
 
 class FakeNamespace:
@@ -48,8 +48,12 @@ class FakeMemory:
     def __init__(self):
         self.entries = []
 
-    async def search(self, query, origin=None, limit=50, **kw):
-        return [e for e in reversed(self.entries) if e["origin"] == origin][:limit]
+    async def search(self, query, origin=None, origins=None, limit=50, disposition=None, include_inactive=False, **kw):
+        wanted = set(origins or ([origin] if origin else []))
+        out = [e for e in reversed(self.entries) if not wanted or e["origin"] in wanted]
+        if disposition == "any":
+            out = [e for e in out if e.get("disposition")]
+        return out[:limit]
 
     async def write(self, **kw):
         kw["id"] = f"m{len(self.entries)}"
@@ -177,7 +181,8 @@ def test_falls_back_to_consolidated_md():
                    for n, i in enumerate(run, 1))
     store.use_namespace("r:md").set("consolidated.md", md)
     out = agent({"repo": "acme/demo", "sha": "def5678", "reports_namespace": "r:md"})
-    assert out["result"]["run"]["parsed_findings"] == len(run) and out["result"]["matching"]["method"] == "rules"
+    assert out["result"]["run"]["parsed_findings"] == len(run)
+    assert out["result"]["matching"]["method"] == "fingerprint matcher"   # the built-in weights
     assert out["result"]["fixture"]["other_commit"] is True and "another commit" in out["report_md"]
 
 
@@ -207,3 +212,77 @@ def test_verdicts_broken_drift_and_range():
            "labels": [l.to_dict() for l in labels]})
     other = agent({"repo": "acme/demo", "sha": "fff9999", "reports_namespace": "r:2", "metadata_yaml": META})
     assert other["touchstone"]["verdict"] == "not_comparable" and other["touchstone"]["reasons"][0]["kind"] == "drift"
+
+
+# ---------------------------------------------------------------- Triage
+TRIAGE = {"valid": "valid", "false_positive": "fp_wrong", "by_design": "by_design"}
+
+
+def _entries(labels, repo="acme/demo", decided_at="2026-11-20T10:00:00Z"):
+    """Labels as Governor's memory holds them: asvs:finding entries a person decided."""
+    out = []
+    for n, l in enumerate(labels):
+        body = "\n".join([f"# {l.title}", "", f"- Finding: FINDING-{n:03d}", f"- Severity: {l.severity}",
+                          f"- CWE: {l.category or 'none'}", f"- ASVS: {', '.join(l.requirements) or 'none'}",
+                          f"- Repository: {repo} @ abc1234", "- Report: audit-reports:x", "", l.description])
+        out.append({"id": f"mem-{n}", "origin": f"asvs:finding:{repo}", "title": l.title, "body": body,
+                    "source": [f"https://github.com/{repo}/blob/abc1234/{f}#L10" for f in l.files],
+                    "evidence": {"finding": {"global_id": f"FINDING-{n:03d}", "file": l.files[0] if l.files else None}},
+                    "disposition": TRIAGE.get(l.disposition), "decided_at": decided_at,
+                    "decision": {"kind": TRIAGE.get(l.disposition), "why": "test"}})
+    return out
+
+
+def test_triage_labels_fields_cutoff_and_holdout():
+    from touchstone.adapters.triage import labels_from_entries
+    labels, run, matcher, fixture, store = _setup()
+    labels = [l for l in labels if l.disposition in TRIAGE][:6]
+    entries = _entries(labels)
+    entries[1]["decided_at"] = "2026-12-01T00:00:00Z"                    # decided after the scan started
+    entries[2]["status"] = "superseded"
+    entries[3]["decision"]["holdout"] = True                               # held out, not yet shown
+    entries[4]["decision"]["holdout"] = True; entries[4]["seen_in_runs"] = ["a", "b", "c"]   # shown again 3 times
+    entries[5]["disposition"] = None                                       # undecided
+    got = {l.id: l for l in labels_from_entries(entries, decided_before="2026-11-26T00:00:00Z")}
+    assert set(got) == {"mem-0", "mem-3", "mem-4"}
+    first = got["mem-0"]
+    assert first.title == labels[0].title and first.files == labels[0].files
+    assert first.requirements == labels[0].requirements and labels[0].description in first.description
+    assert "- Finding" not in first.description and first.disposition == labels[0].disposition
+    assert got["mem-3"].heldout is True and got["mem-4"].heldout is False
+
+
+def test_scores_against_triage_with_no_setup(monkeypatch):
+    """No load_labels, no matcher, no index loaded: Triage decisions, the built-in
+    matcher and the scan's own source are enough, and the numbers match the library."""
+    from touchstone.adapters.triage import labels_from_entries, triage_fixture
+    from touchstone.fingerprint import Matcher
+    labels, run, matcher, fixture, store = _setup()
+    labels = [l for l in labels if l.disposition in TRIAGE]
+    memory = FakeMemory()
+    memory.entries = _entries(labels)
+    agent = _agent(store, memory)
+    store.use_namespace("consolidated_findings:r:t").set("findings", json.dumps(_structured(run)))
+    src = store.use_namespace("files:acme/demo")
+    src.set("app/login/LoginAction.java", "public class LoginAction { public void execute() {} }")
+    src.get_all = lambda: dict(src.data)
+    out = agent({"repo": "acme/demo", "sha": "abc1234", "reports_namespace": "r:t", "metadata_yaml": META,
+                 "code_namespace": "files:acme/demo", "memory_on": True})
+    assert "error" not in out and "skipped" not in out, out
+    assert out["result"]["fixture"]["source"].startswith("Triage") and out["result"]["matching"]["index"]
+    assert out["touchstone"]["verdict"] in ("ok", "out_of_bounds") and out["touchstone"]["fixture"]["other_commit"] is False
+    lib_labels = labels_from_entries(memory.entries[:len(labels)], decided_before="2026-11-26")
+    lib_items = [Item.from_dict(i.to_dict()) for i in run]
+    lib = run_metrics(Run("t", {}, lib_items), triage_fixture("acme/demo", lib_labels),
+                      match_items(lib_items, lib_labels, matcher=Matcher.from_json(_default_matcher())))
+    for name in ("known_valid_recall", "repeat_rate_dismissed", "precision_vs_triage"):
+        assert out["result"]["metrics"][name]["value"] == lib[name]["value"]
+    # Decisions made after the scan started don't count; with none before, the scan is skipped.
+    late = FakeMemory()
+    late.entries = _entries(labels, decided_at="2026-12-31T00:00:00Z")
+    assert "skipped" in _agent(store, late)({"repo": "acme/demo", "sha": "abc1234", "reports_namespace": "r:t",
+                                             "metadata_yaml": META})
+
+
+def _default_matcher():
+    return json.loads((ROOT / "governor" / "default_matcher_weights.json").read_text())

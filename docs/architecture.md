@@ -102,7 +102,7 @@ runs into arms.
 
 ## 3. Touchstone inside Governor
 
-The same code runs as a Governor agent, `touchstone_score`, called by the ASVS
+The same code runs as a Governor agent, `asvs_touchstone_score`, called by the ASVS
 orchestrator as its last step. `tools/build_governor_agent.py` embeds
 Touchstone's modules in the agent file, so it needs nothing installed and its
 numbers equal `touchstone score`'s (a test checks this). It writes only its
@@ -116,7 +116,7 @@ sequenceDiagram
     participant O as asvs_orchestrate
     participant A as audit sections
     participant C as compare + patches
-    participant T as touchstone_score
+    participant T as asvs_touchstone_score
     participant DS as data store
     participant MEM as memory
     participant J as judge (llmao, not an audit model)
@@ -130,7 +130,8 @@ sequenceDiagram
     C->>MEM: asvs:finding:{repo} (skipped when broken)
     O->>O: metadata.yml, _run_metrics.md
     O->>T: repo, sha, reports_ns, metadata.yml, run_health, memory_on
-    T->>DS: read consolidated_findings, touchstone_labels:{repo}@{sha}
+    T->>MEM: read Triage decisions (asvs:finding:{repo}, read-only)
+    T->>DS: read consolidated_findings, the scan's source (files:{repo})
     T-->>J: unsure matches, top-5 candidates each
     J-->>T: same / related / none
     T->>DS: write touchstone_runs:{repo} (run, index, canaries)
@@ -146,7 +147,6 @@ flowchart LR
         a2["guidance:{repo}, digest"]
     end
     subgraph TSO["Touchstone only"]
-        t1["touchstone_labels:{repo}@sha<br/>(data store)"]
         t2["touchstone_runs:{repo}<br/>(data store)"]
         t3["touchstone:verdict:{owner/repo}<br/>(memory; hidden from Review and searches)"]
     end
@@ -154,7 +154,7 @@ flowchart LR
     A[ASVS agents] --> a1
     a1 -->|decided, not held out| A
     a2 --> A
-    t1 --> T[touchstone_score]
+    a1 -->|"decided before the scan: the answer key (read-only)"| T[asvs_touchstone_score]
     T --> t2
     T --> t3
     t3 --> P["people: search, Browse"]
@@ -198,7 +198,7 @@ flowchart LR
 |---|---|---|
 | Model scoring | trashpanda | `python -m trashpanda bench run/compare/noise/table/tasks` |
 | Training seed override | trashpanda | `--config '{"seed": N}'`, `tp-run.sh --train-seed N` |
-| Bob wrappers | `~/bin` on Bob | `tp-run.sh`, `tp-bench.sh`, `tp-fans.py` |
+| Workstation scripts | trashpanda `scripts/` | `tp-run.sh`, `tp-bench.sh`, `tp-fans.py` |
 | Agent grading | touchstone | `touchstone labels/adapt/index/matcher/score/compare/calibrate/health` |
-| Governor agent | touchstone `governor/` → Governor | `touchstone_score` (generated), hook in `asvs_orchestrate` |
-| Labels in Governor | Governor data store | `touchstone governor bundle` → agent `action: load_labels` |
+| Governor agent | touchstone `governor/` → Governor | `asvs_touchstone_score` (generated), hook in `asvs_orchestrate` |
+| Answer key in Governor | Triage decisions in memory | nothing to load; `touchstone governor bundle` only for an offline key |

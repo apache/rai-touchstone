@@ -1,6 +1,6 @@
 # Touchstone in Governor
 
-`governor/touchstone_score.py` is a Governor agent in the style of the ASVS
+`governor/asvs_touchstone_score.py` is a Governor agent in the style of the ASVS
 agents: one file, imports inside `run()`, JSON in `inputText`, JSON out, and a
 catch-all so it never raises. The ASVS orchestrator calls it once, last, after
 `metadata.yml` and `_run_metrics.md`. It grades the run, keeps its own history
@@ -11,7 +11,7 @@ It is generated: `tools/build_governor_agent.py` embeds Touchstone's modules
 (stats, formats, match, metrics, fingerprint, the ASVS adapter) as source and
 loads them under a private package name inside `run()`. Nothing needs
 installing in Governor, and the agent computes exactly what `touchstone score`
-computes. Edit `governor/touchstone_score.template.py` or the library, then:
+computes. Edit `governor/asvs_touchstone_score.template.py` or the library, then:
 
 ```bash
 python3 tools/build_governor_agent.py          # regenerate
@@ -26,7 +26,7 @@ sequenceDiagram
     participant O as asvs_orchestrate
     participant A as audit sections
     participant C as compare + patches
-    participant T as touchstone_score
+    participant T as asvs_touchstone_score
     participant DS as data store
     participant MEM as memory
     participant R as run record (Run page)
@@ -39,7 +39,8 @@ sequenceDiagram
     C->>MEM: asvs:finding:{repo} (skipped when broken)
     O->>O: metadata.yml, _run_metrics.md
     O->>T: repo, sha, reports_ns, metadata.yml, run_health, memory_on
-    T->>DS: read findings, touchstone_labels:{repo}@{sha}
+    T->>MEM: read Triage decisions (asvs:finding:{repo}, read-only)
+    T->>DS: read this run's findings, the scan's source
     T->>DS: write touchstone_runs:{repo}
     T->>MEM: touchstone:verdict:{owner/repo} (numbers only)
     T-->>O: summary, touchstone verdict, report
@@ -124,28 +125,46 @@ again in `ASVS_HOLDOUT_SHOWN_AFTER` later runs (default 3), computed at read
 time. Touchstone reports recall and repeat rate for held-out decisions beside
 the shown ones; shown minus held-out is how much the guidance generalizes.
 
-Today Touchstone takes the held-out set from the labels (`heldout` on each
-label). Keep it the same as what was ticked in Triage.
+## The answer key: Triage
+
+Touchstone grades a scan against the findings people have decided in
+Triage. Those decisions live on the findings' memory entries (origin
+`asvs:finding:{owner/repo}`), with each finding's title, files (in its source
+links), severity, CWE, ASVS sections and description. The agent reads them,
+read-only, at the end of each scan:
+
+| Triage decision | Counts as |
+|---|---|
+| `valid` | valid: the scan should find it again |
+| `fp_wrong`, `fp_context` | dismissed (false positive) |
+| `by_design` | dismissed |
+| `duplicate` | separate |
+
+- Only decisions made before the scan started count (`scan_started`, or
+  `scan_date` from `metadata.yml`), so a scan is never graded on decisions about
+  its own findings.
+- A decision ticked "hold out" is a held-out label until its entry has been
+  seen again in `ASVS_HOLDOUT_SHOWN_AFTER` runs, the orchestrator's own rule.
+- Undecided and superseded entries are skipped. With memory off, or nothing
+  decided yet, the scan is skipped with a one-line reason.
+- The matcher's weights ship inside the agent (`governor/default_matcher_weights.json`,
+  numbers only). The code index is built from the scan's own source
+  (`files:{repo}`, passed as `code_namespace`).
+
+An answer key built offline can still be loaded into
+`touchstone_labels:{repo}[@sha]` with `touchstone governor bundle` and the
+agent's `load_labels` action; when present it takes precedence over Triage.
+That's for special cases, such as grading against decisions that never went
+through Triage.
 
 ## Set up
 
-1. **Add the agent** to Governor as `touchstone_score` (paste
-   `governor/touchstone_score.py`).
-2. **Load the labels** for a project. On a laptop, from the private fixture:
-
-   ```bash
-   touchstone governor bundle --fixture fixtures/myapp-abc1234/fixture.json \
-       --matcher matcher.json --index index.json --repo example/myapp --sha abc1234 --out load.json
-   ```
-
-   Run `touchstone_score` once with `load.json` as its input. This writes
-   `touchstone_labels:example/myapp@abc1234`. `--sha any` makes labels grade
-   scans of any commit (verdict `not_comparable`). Delete `load.json`
-   afterwards: it holds the labels.
-3. **Apply the agent patches** (the agents zip): the orchestrator hook, run
+1. **Add the agent** to Governor as `asvs_touchstone_score` (paste
+   `governor/asvs_touchstone_score.py`).
+2. **Apply the agent patches** (the agents zip): the orchestrator hook, run
    health and holdout filter; compare and patches honouring `"memory": false`;
    the digest's holdout filter.
-4. **Environment** (on the orchestrator):
+3. **Environment** (on the orchestrator):
 
    | Variable | Default | Meaning |
    |---|---|---|

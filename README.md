@@ -6,8 +6,13 @@ better or worse. It reads a pipeline's outputs after the fact and grades them
 against people's decisions. It never runs inside the pipeline and shares none
 of its prompts, memory or models.
 
-Python 3.10+, standard library only. Install with `pip install -e .`, or run
-`python3 -m touchstone` from a checkout.
+Python 3.10+, standard library only.
+
+```bash
+uv venv && uv pip install -e . pytest
+.venv/bin/python -m pytest -q          # the tests
+.venv/bin/touchstone --help
+```
 
 ## Try it
 
@@ -64,8 +69,9 @@ made-up code-review bot in five commands.
 
 ## In Governor
 
-`governor/touchstone_score.py` runs the same code as a Governor agent, called
-by the ASVS orchestrator as its last step. It keeps per-run grades and
+`governor/asvs_touchstone_score.py` runs the same code as a Governor agent, called
+by the ASVS orchestrator as its last step. It grades each scan against the
+findings people have decided in Triage, so there is nothing to load. It keeps per-run grades and
 canaries in its own data store namespace, writes one labelled verdict entry
 per run to memory (numbers only), and returns the verdict (ok, out of bounds,
 not comparable) for Governor's run record. The audit reads none of it.

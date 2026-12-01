@@ -1,9 +1,9 @@
-# touchstone_score
+# asvs_touchstone_score
 #
 # Grades an ASVS run against people's earlier decisions, inside Governor, as
 # the last step the orchestrator calls. It reads what the run already wrote
-# (structured findings, metadata.yml), matches each finding to the labelled
-# findings of an earlier run with Touchstone's fingerprint matcher, computes
+# (structured findings, metadata.yml), matches each finding to the findings
+# people have decided in Triage, with Touchstone's fingerprint matcher, computes
 # Touchstone's metrics with intervals, and keeps its own history: one record
 # per run, and a canary per known-valid and per dismissed label (found or
 # not, run after run). It never changes a finding or the report.
@@ -18,24 +18,33 @@
 #                metadata_yaml   metadata.yml as the orchestrator just wrote it
 #                                (config hash, models, coverage); optional
 #                run_id          default: last part of reports_namespace
-#                labels_namespace  default touchstone_labels:{repo}@{sha}, then
-#                                touchstone_labels:{repo} (labels of another
-#                                commit: reported as such)
+#                scan_started    when the scan started (default: scan_date in
+#                                metadata_yaml); only decisions made before
+#                                it count
+#                code_namespace  the source the scan downloaded (files:{repo});
+#                                used to check names findings mention
 #                auto_confidence default 0.7 (matcher decisions below it go to
 #                                the judge, or to the review queue without one)
 #                run_health      from the orchestrator: sections, failed,
 #                                failed_share, broken, reasons, memory_written
 #                memory_on       whether ASVS_MEMORY was on for the run
 #                                (decisions shown to the audit as guidance)
-#   load_labels  repo, sha (or "any"), fixture, labels (list of label dicts),
-#                matcher (JSON, optional), index (JSON, optional): writes the
-#                labels namespace. `touchstone governor bundle` builds this input.
+#   load_labels  optional, rarely needed: an answer key built offline (repo,
+#                sha or "any", fixture, labels, matcher, index), which then
+#                takes precedence over Triage for that repo.
+#                `touchstone governor bundle` builds this input.
 #   status       repo: canaries and the last runs, from the runs namespace.
 #
-# Data store (source of truth):
+# The answer key is Triage: every finding of the repo that a person decided
+# (memory, origin asvs:finding:{repo}, read-only), decided before the scan
+# started. valid counts as valid; fp_wrong, fp_context and by_design as
+# dismissed; duplicate separately. A decision ticked "hold out" is reported
+# as a held-out label. The matcher's weights ship inside this file.
+#
+# Data store:
 #   reads   consolidated_findings:{reports_namespace}  key "findings"
-#           touchstone_labels:{repo}[@{sha}]  fixture.json, labels.jsonl,
-#                                             matcher.json, index.json
+#           files:{repo}  the scan's source, for the code index
+#           touchstone_labels:{repo}[@{sha}]  only if an offline key was loaded
 #   writes  touchstone_runs:{repo}  index (run list), run:{run_id} (items,
 #           matches, metrics), canaries
 #
@@ -83,7 +92,8 @@ async def run(input_dict, tools):
 
     _VERSION = "__TOUCHSTONE_VERSION__"
     _SOURCES = __TOUCHSTONE_SOURCES__
-    _ORDER = ["stats", "formats", "match", "metrics", "fingerprint", "adapters", "adapters.asvs"]
+    _ORDER = ["stats", "formats", "match", "metrics", "fingerprint", "adapters", "adapters.asvs", "adapters.triage"]
+    _DEFAULT_MATCHER = __TOUCHSTONE_DEFAULT_MATCHER__
 
     def _err(msg):
         return {"outputText": json.dumps({"error": msg})}
@@ -284,24 +294,53 @@ async def run(input_dict, tools):
                   "parsed_findings": len(items), "version": params.get("version")}
         run = F.Run(run_id, record, items)
 
-        # Labels, matcher and source index.
+        # The answer key. Normally people's Triage decisions: every decided
+        # asvs:finding:{repo} entry in memory, read-only, decided before this
+        # scan started. A key built offline and loaded into
+        # touchstone_labels:{repo}[@sha] takes precedence when present.
+        T = ts.adapters.triage
         labels_name, lns = _labels_ns(repo, sha)
-        if lns is None:
-            return {"outputText": json.dumps({"skipped": f"no labels for {repo} (touchstone_labels:{repo}[@{sha}])",
-                                              "run_id": run_id})}
-        fixture_meta = _get_json(lns, "fixture.json")
-        labels = [F.Label.from_dict(json.loads(line)) for line in (lns.get("labels.jsonl") or "").splitlines() if line.strip()]
-        fixture = F.Fixture(id=fixture_meta["id"], version=str(fixture_meta.get("version", "1")),
-                            target=fixture_meta.get("target", {}), labels=labels,
-                            auditable_files=fixture_meta.get("auditable_files"))
-        for key in ("valid", "dismissed", "separate"):
-            if key in fixture_meta:
-                setattr(fixture, key, {F.normalize_disposition(v) for v in fixture_meta[key]})
-        matcher_json, index_json = _get_json(lns, "matcher.json"), _get_json(lns, "index.json")
+        matcher_json = index_json = None
+        labels_commit, other_commit = None, False
+        if lns is not None:
+            fixture_meta = _get_json(lns, "fixture.json")
+            labels = [F.Label.from_dict(json.loads(line)) for line in (lns.get("labels.jsonl") or "").splitlines() if line.strip()]
+            fixture = F.Fixture(id=fixture_meta["id"], version=str(fixture_meta.get("version", "1")),
+                                target=fixture_meta.get("target", {}), labels=labels,
+                                auditable_files=fixture_meta.get("auditable_files"))
+            for key in ("valid", "dismissed", "separate"):
+                if key in fixture_meta:
+                    setattr(fixture, key, {F.normalize_disposition(v) for v in fixture_meta[key]})
+            matcher_json, index_json = _get_json(lns, "matcher.json"), _get_json(lns, "index.json")
+            labels_commit = (fixture.target or {}).get("sha") or (fixture.target or {}).get("commit")
+            other_commit = bool(labels_commit) and not sha.startswith(str(labels_commit)) and not str(labels_commit).startswith(sha)
+        else:
+            mem = globals().get("memory")
+            if mem is None or not getattr(mem, "enabled", False):
+                return {"outputText": json.dumps({"skipped": "memory is off, so there are no Triage decisions "
+                                                             "to grade against", "run_id": run_id})}
+            entries = await mem.search(None, domain="*", origins=[f"asvs:finding:{repo}"],
+                                       include_inactive=True, disposition="any", limit=2000)
+            started = params.get("scan_started") or meta.get("scan_date")
+            try:
+                shown_after = int(os.environ.get("ASVS_HOLDOUT_SHOWN_AFTER") or 3)
+            except ValueError:
+                shown_after = 3
+            labels = T.labels_from_entries(entries or [], decided_before=started, shown_after=shown_after)
+            if not labels:
+                return {"outputText": json.dumps({"skipped": f"no findings of {repo} decided in Triage before "
+                                                             f"this scan", "run_id": run_id})}
+            fixture = T.triage_fixture(repo, labels)
+            labels_name = f"Triage (asvs:finding:{repo})"
+        matcher_json = matcher_json or _DEFAULT_MATCHER
         matcher = P.Matcher.from_json(matcher_json) if matcher_json else None
         index = P.SourceIndex.from_json(index_json) if index_json else None
-        labels_commit = (fixture.target or {}).get("sha") or (fixture.target or {}).get("commit")
-        other_commit = bool(labels_commit) and not sha.startswith(str(labels_commit)) and not str(labels_commit).startswith(sha)
+        if index is None and params.get("code_namespace"):
+            # The source this scan downloaded: path -> text.
+            try:
+                index = P.SourceIndex.from_files(_ns(params["code_namespace"]).get_all() or {})
+            except Exception as e:
+                print(f"[touchstone] code index skipped ({type(e).__name__}: {e})", flush=True)
 
         # Match: the matcher decides what it is sure of; the judge (if any) the rest.
         matches = M.match_items(items, labels, matcher=matcher, index=index, auto_confidence=auto)
@@ -363,7 +402,7 @@ async def run(input_dict, tools):
                   "fixture": {"id": fixture.id, "version": fixture.version, "labels": len(labels),
                               "valid": len(fixture.labels_with(fixture.valid)),
                               "dismissed": len(fixture.labels_with(fixture.dismissed)),
-                              "namespace": labels_name, "other_commit": other_commit},
+                              "source": labels_name, "other_commit": other_commit},
                   "matching": {"method": "fingerprint matcher" if matcher else "rules", "index": bool(index),
                                "auto_confidence": auto, "judge": judge_cfg["model"] if judge_cfg else None,
                                "judge_note": judge_note, "judged": judged,
